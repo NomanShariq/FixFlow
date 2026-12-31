@@ -1,0 +1,121 @@
+<?php
+require_once __DIR__ . '/../config/app.php';
+$user = require_role('landlord');
+$userId = (int) $user['id'];
+
+$months = [];
+for ($i = 5; $i >= 0; $i--) {
+    $dt = new DateTimeImmutable("first day of -{$i} month");
+    $months[$dt->format('Y-m')] = $dt->format('M');
+}
+$startMonth = array_key_first($months) . '-01';
+$monthKeys = array_keys($months);
+
+$reqTrend = array_fill_keys($monthKeys, 0);
+$stmt = db()->prepare("SELECT DATE_FORMAT(r.created_at, '%Y-%m') AS ym, COUNT(*) AS c FROM maintenance_requests r JOIN properties p ON p.id = r.property_id WHERE p.landlord_id = ? AND r.created_at >= ? GROUP BY ym");
+$stmt->execute([$userId, $startMonth]);
+foreach ($stmt->fetchAll() as $row) { if (isset($reqTrend[$row['ym']])) { $reqTrend[$row['ym']] = (int) $row['c']; } }
+
+$expTrend = array_fill_keys($monthKeys, 0.0);
+$stmt = db()->prepare("SELECT DATE_FORMAT(expense_date, '%Y-%m') AS ym, SUM(amount) AS total FROM maintenance_expenses WHERE landlord_id = ? AND expense_date >= ? GROUP BY ym");
+$stmt->execute([$userId, $startMonth]);
+foreach ($stmt->fetchAll() as $row) { if (isset($expTrend[$row['ym']])) { $expTrend[$row['ym']] = (float) $row['total']; } }
+
+$catStmt = db()->prepare("SELECT COALESCE(c.name, 'Uncategorised') AS name, COUNT(*) AS c FROM maintenance_requests r JOIN properties p ON p.id = r.property_id LEFT JOIN maintenance_categories c ON c.id = r.category_id WHERE p.landlord_id = ? GROUP BY c.id, c.name ORDER BY c DESC");
+$catStmt->execute([$userId]);
+$categories = $catStmt->fetchAll();
+
+$statusStmt = db()->prepare("SELECT r.status, COUNT(*) AS c FROM maintenance_requests r JOIN properties p ON p.id = r.property_id WHERE p.landlord_id = ? GROUP BY r.status");
+$statusStmt->execute([$userId]);
+$statusCounts = [];
+foreach ($statusStmt->fetchAll() as $row) { $statusCounts[$row['status']] = (int) $row['c']; }
+$statusLabels = []; $statusData = []; $statusColors = [];
+$colorMap = ['submitted' => '#647383', 'under_review' => '#6f9e88', 'approved' => '#C6A66B', 'assigned' => '#3f6078', 'in_progress' => '#d9a85a', 'completed' => '#123D32', 'rejected' => '#B65E48'];
+foreach ($colorMap as $s => $col) { if (($statusCounts[$s] ?? 0) > 0) { $statusLabels[] = status_meta($s)['label']; $statusData[] = $statusCounts[$s]; $statusColors[] = $col; } }
+
+$propStmt = db()->prepare("SELECT p.id, p.name, (SELECT COUNT(*) FROM maintenance_requests r WHERE r.property_id = p.id) AS total_requests, (SELECT COUNT(*) FROM maintenance_requests r WHERE r.property_id = p.id AND r.status = 'completed') AS completed_requests, (SELECT COUNT(*) FROM maintenance_requests r WHERE r.property_id = p.id AND r.status IN ('assigned','in_progress')) AS active_requests, (SELECT COALESCE(SUM(e.amount),0) FROM maintenance_expenses e WHERE e.property_id = p.id) AS spend FROM properties p WHERE p.landlord_id = ? ORDER BY p.name");
+$propStmt->execute([$userId]);
+$properties = $propStmt->fetchAll();
+
+$statsStmt = db()->prepare("SELECT COUNT(*) AS total, COALESCE(SUM(r.status = 'completed'),0) AS completed, COALESCE(AVG(CASE WHEN r.status = 'completed' AND r.completed_at IS NOT NULL THEN TIMESTAMPDIFF(HOUR, r.created_at, r.completed_at) / 24 END),0) AS avg_days FROM maintenance_requests r JOIN properties p ON p.id = r.property_id WHERE p.landlord_id = ?");
+$statsStmt->execute([$userId]);
+$stats = $statsStmt->fetch();
+$spendStmt = db()->prepare('SELECT COALESCE(SUM(amount),0) FROM maintenance_expenses WHERE landlord_id = ?');
+$spendStmt->execute([$userId]);
+$totalSpend = (float) $spendStmt->fetchColumn();
+$completionRate = (int) $stats['total'] > 0 ? round(((int) $stats['completed'] / (int) $stats['total']) * 100) : 0;
+
+$chartData = [
+    'months' => array_values($months),
+    'requests' => array_values($reqTrend),
+    'expenses' => array_values(array_map(static fn($v) => round($v, 2), $expTrend)),
+    'statusLabels' => $statusLabels ?: ['No requests yet'],
+    'statusData' => $statusData ?: [1],
+    'statusColors' => $statusColors ?: ['#DCE8E1'],
+    'catLabels' => array_map(static fn($c) => $c['name'], $categories) ?: ['No requests yet'],
+    'catData' => array_map(static fn($c) => (int) $c['c'], $categories) ?: [0],
+    'propLabels' => array_map(static fn($p) => $p['name'], $properties) ?: ['No properties'],
+    'propTotal' => array_map(static fn($p) => (int) $p['total_requests'], $properties) ?: [0],
+    'propCompleted' => array_map(static fn($p) => (int) $p['completed_requests'], $properties) ?: [0],
+    'currency' => setting('currency_symbol', '$'),
+];
+
+$pageTitle = 'Analytics · FixFlow';
+$activePage = 'analytics';
+$topbarTitle = 'Analytics';
+$useCharts = true;
+$inlineScript = 'const A = ' . json_encode($chartData) . ';
+const font = {family: "Manrope", size: 11};
+const grid = {color: "rgba(214,207,193,.45)", drawBorder: false};
+const moneyTick = (v) => A.currency + Number(v).toLocaleString();
+const baseOpts = {maintainAspectRatio: false, responsive: true, plugins: {legend: {labels: {boxWidth: 9, boxHeight: 9, usePointStyle: true, pointStyle: "circle", font: font, padding: 14}}}, scales: {x: {grid: {display: false}, ticks: {font: font, color: "#748078"}}, y: {beginAtZero: true, grid: grid, ticks: {font: font, color: "#748078", precision: 0}}}};
+new Chart(document.getElementById("trendChart"), {type: "line", data: {labels: A.months, datasets: [{label: "Requests received", data: A.requests, borderColor: "#123D32", backgroundColor: "rgba(18,61,50,.08)", fill: true, tension: .38, borderWidth: 2.5, pointBackgroundColor: "#123D32", pointRadius: 4, yAxisID: "y"}, {label: "Maintenance spend", data: A.expenses, borderColor: "#C6A66B", backgroundColor: "rgba(198,166,107,.08)", fill: false, tension: .38, borderWidth: 2.5, borderDash: [5, 5], pointBackgroundColor: "#C6A66B", pointRadius: 4, yAxisID: "y1"}]}, options: {maintainAspectRatio: false, responsive: true, interaction: {mode: "index", intersect: false}, plugins: {legend: {labels: {boxWidth: 9, boxHeight: 9, usePointStyle: true, pointStyle: "circle", font: font, padding: 14}}}, scales: {x: {grid: {display: false}, ticks: {font: font, color: "#748078"}}, y: {beginAtZero: true, grid: grid, ticks: {font: font, color: "#748078", precision: 0}, title: {display: true, text: "Requests", font: font, color: "#748078"}}, y1: {beginAtZero: true, position: "right", grid: {drawOnChartArea: false}, ticks: {font: font, color: "#748078", callback: moneyTick}, title: {display: true, text: "Spend", font: font, color: "#748078"}}}}});
+new Chart(document.getElementById("statusChart"), {type: "doughnut", data: {labels: A.statusLabels, datasets: [{data: A.statusData, backgroundColor: A.statusColors, borderWidth: 0, hoverOffset: 5}]}, options: {maintainAspectRatio: false, cutout: "68%", plugins: {legend: {position: "bottom", labels: {boxWidth: 9, boxHeight: 9, usePointStyle: true, pointStyle: "circle", font: font, padding: 13}}}}});
+new Chart(document.getElementById("categoryChart"), {type: "bar", data: {labels: A.catLabels, datasets: [{label: "Requests", data: A.catData, backgroundColor: ["#123D32", "#C6A66B", "#172A3A", "#8fb6a6", "#B65E48", "#6f9e88", "#d9a85a", "#647383"], borderRadius: 7, maxBarThickness: 26}]}, options: {indexAxis: "y", maintainAspectRatio: false, plugins: {legend: {display: false}}, scales: {x: {beginAtZero: true, grid: grid, ticks: {font: font, color: "#748078", precision: 0}}, y: {grid: {display: false}, ticks: {font: font, color: "#748078"}}}}});
+new Chart(document.getElementById("expenseChart"), {type: "bar", data: {labels: A.months, datasets: [{label: "Spend", data: A.expenses, backgroundColor: "#C6A66B", hoverBackgroundColor: "#b08f54", borderRadius: 7, maxBarThickness: 34}]}, options: Object.assign({}, baseOpts, {plugins: {legend: {display: false}}, scales: {x: {grid: {display: false}, ticks: {font: font, color: "#748078"}}, y: {beginAtZero: true, grid: grid, ticks: {font: font, color: "#748078", callback: moneyTick}}}})});
+new Chart(document.getElementById("propertyChart"), {type: "bar", data: {labels: A.propLabels, datasets: [{label: "All requests", data: A.propTotal, backgroundColor: "#DCE8E1", hoverBackgroundColor: "#bfd6ca", borderRadius: 7, maxBarThickness: 34}, {label: "Completed", data: A.propCompleted, backgroundColor: "#123D32", hoverBackgroundColor: "#0d2f27", borderRadius: 7, maxBarThickness: 34}]}, options: Object.assign({}, baseOpts, {scales: {x: {grid: {display: false}, ticks: {font: font, color: "#748078"}}, y: {beginAtZero: true, grid: grid, ticks: {font: font, color: "#748078", precision: 0}}}})});';
+include __DIR__ . '/../includes/app_header.php';
+?>
+<div class="page-head">
+  <div><h1>Portfolio Analytics</h1><p>Live insights built from your properties, requests and recorded expenses — no hardcoded chart values.</p></div>
+  <div class="page-actions">
+    <a href="<?= e(url('landlord/report.php?type=requests')) ?>" class="btn btn-soft"><i class="bi bi-filetype-csv"></i> Requests CSV</a>
+    <a href="<?= e(url('landlord/report.php?type=expenses')) ?>" class="btn btn-soft"><i class="bi bi-filetype-csv"></i> Expenses CSV</a>
+  </div>
+</div>
+
+<div class="stat-grid">
+  <div class="stat-card"><div class="stat-card-top"><span class="stat-label">Total requests</span><span class="stat-icon navy"><i class="bi bi-clipboard2-pulse"></i></span></div><div class="stat-value"><?= (int) $stats['total'] ?></div><div class="stat-meta">Across all properties</div></div>
+  <div class="stat-card"><div class="stat-card-top"><span class="stat-label">Completion rate</span><span class="stat-icon"><i class="bi bi-patch-check"></i></span></div><div class="stat-value"><?= $completionRate ?>%</div><div class="stat-meta up"><?= (int) $stats['completed'] ?> completed request<?= (int) $stats['completed'] === 1 ? '' : 's' ?></div></div>
+  <div class="stat-card"><div class="stat-card-top"><span class="stat-label">Average resolution time</span><span class="stat-icon gold"><i class="bi bi-stopwatch"></i></span></div><div class="stat-value"><?= number_format((float) $stats['avg_days'], 1) ?><span style="font-size:.9rem;font-weight:700"> days</span></div><div class="stat-meta">From report to completion</div></div>
+  <div class="stat-card"><div class="stat-card-top"><span class="stat-label">Total maintenance spend</span><span class="stat-icon terra"><i class="bi bi-cash-stack"></i></span></div><div class="stat-value"><?= e(money($totalSpend)) ?></div><div class="stat-meta">All recorded expenses</div></div>
+</div>
+
+<div class="ff-card mb-4">
+  <div class="ff-card-head"><div><h2>Requests and spending · last 6 months</h2><p>Monthly request volume compared with recorded maintenance costs.</p></div></div>
+  <div class="ff-card-body"><div class="chart-box"><canvas id="trendChart" aria-label="Line chart of requests and spending over the last six months" role="img"></canvas></div></div>
+</div>
+
+<div class="dash-grid-even dash-grid">
+  <div class="ff-card"><div class="ff-card-head"><div><h2>Requests by status</h2><p>Where your requests sit right now.</p></div></div><div class="ff-card-body"><div class="chart-box chart-box-sm"><canvas id="statusChart" aria-label="Doughnut chart of requests by status" role="img"></canvas></div></div></div>
+  <div class="ff-card"><div class="ff-card-head"><div><h2>Requests by category</h2><p>Which maintenance issues appear most often.</p></div></div><div class="ff-card-body"><div class="chart-box chart-box-sm"><canvas id="categoryChart" aria-label="Bar chart of requests by category" role="img"></canvas></div></div></div>
+</div>
+
+<div class="dash-grid-even dash-grid">
+  <div class="ff-card"><div class="ff-card-head"><div><h2>Monthly maintenance expenses</h2><p>Recorded spending for the last six months.</p></div><a class="head-link" href="<?= e(url('landlord/expenses.php')) ?>">Expenses <i class="bi bi-arrow-right"></i></a></div><div class="ff-card-body"><div class="chart-box chart-box-sm"><canvas id="expenseChart" aria-label="Bar chart of monthly maintenance expenses" role="img"></canvas></div></div></div>
+  <div class="ff-card"><div class="ff-card-head"><div><h2>Property maintenance comparison</h2><p>Total requests versus completed requests per property.</p></div></div><div class="ff-card-body"><div class="chart-box chart-box-sm"><canvas id="propertyChart" aria-label="Bar chart comparing maintenance requests by property" role="img"></canvas></div></div></div>
+</div>
+
+<div class="ff-card">
+  <div class="ff-card-head"><div><h2>Property performance</h2><p>Request volume, completion and spending for each property.</p></div></div>
+  <div class="ff-card-body ff-card-body-flush">
+    <?php if (!$properties): ?><div class="empty-state empty-state-sm"><div class="empty-icon"><i class="bi bi-buildings"></i></div><h3>No properties yet</h3><p>Add a property to start seeing portfolio comparisons.</p></div><?php else: ?>
+      <div class="table-wrap"><table class="ff-table"><thead><tr><th>Property</th><th>Total requests</th><th>Completed</th><th>Active</th><th>Completion rate</th><th>Maintenance spend</th><th></th></tr></thead><tbody>
+        <?php foreach ($properties as $p): $rate = (int) $p['total_requests'] > 0 ? (int) round(((int) $p['completed_requests'] / (int) $p['total_requests']) * 100) : 0; ?>
+          <tr><td><span class="cell-title"><?= e($p['name']) ?></span></td><td><?= (int) $p['total_requests'] ?></td><td><?= (int) $p['completed_requests'] ?></td><td><?= (int) $p['active_requests'] ?></td><td style="min-width:130px"><div class="d-flex align-items-center gap-2"><div class="progress-thin flex-grow-1"><span style="width:<?= $rate ?>%"></span></div><small class="fw-bold"><?= $rate ?>%</small></div></td><td class="cell-strong"><?= e(money($p['spend'])) ?></td><td class="text-end"><a href="<?= e(url('landlord/property-view.php?id=' . (int) $p['id'])) ?>" class="btn btn-soft btn-sm">Open</a></td></tr>
+        <?php endforeach; ?>
+      </tbody></table></div>
+    <?php endif; ?>
+  </div>
+</div>
+<?php include __DIR__ . '/../includes/app_footer.php'; ?>

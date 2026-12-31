@@ -1,0 +1,27 @@
+# Local environment and secrets
+.env
+*.log
+*.key
+*.pem
+
+# Local database files (created only by some portable MySQL test setups)
+/fixflow_db/
+
+# User uploads are runtime data. The folders keep their .htaccess guards.
+/uploads/maintenance/*
+!/uploads/maintenance/.htaccess
+/uploads/properties/*
+!/uploads/properties/.htaccess
+/uploads/profiles/*
+!/uploads/profiles/.htaccess
+
+# Generated deliverable archive and editor files
+/FixFlow-Complete-Project.zip
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# MySQL runtime files created in the project cwd by portable test setups
+/ib_buffer_pool
+/ib_logfile*

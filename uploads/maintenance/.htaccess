@@ -1,0 +1,9 @@
+# Maintenance evidence is private. It must be read through /media.php, never directly.
+Options -Indexes
+<IfModule mod_authz_core.c>
+  Require all denied
+</IfModule>
+<IfModule !mod_authz_core.c>
+  Order allow,deny
+  Deny from all
+</IfModule>
