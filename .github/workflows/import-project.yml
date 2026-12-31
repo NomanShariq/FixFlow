@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   import:
-    if: github.event.head_commit.message == 'Import project via chunked archive'
+    if: github.event.head_commit.message == 'Import project via chunked archive v2'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -21,13 +21,13 @@ jobs:
           mkdir -p /tmp/ff
           i=0
           for url in \
-            https://envs.sh/r7PHWPVa.bin \
-            https://envs.sh/8I0E6i7v.bin \
-            https://envs.sh/qdImy51v.bin \
-            https://envs.sh/IJ7NUCvW.bin \
-            https://envs.sh/wTXDsOyK.bin \
-            https://envs.sh/1qZUv7LX.bin \
-            https://envs.sh/8XL5ppir.bin
+            https://envs.sh/budY0rib.bin \
+            https://envs.sh/VIVUvKel.bin \
+            https://envs.sh/iz6u4Rqq.bin \
+            https://envs.sh/2dfWGJWC.bin \
+            https://envs.sh/HVzTHpKJ.bin \
+            https://envs.sh/bp4nLgHU.bin \
+            https://envs.sh/SHNfmIlq.bin
           do
             i=$((i+1))
             curl -fsSL --retry 5 --retry-delay 3 -o "/tmp/ff/part_$i" "$url"
