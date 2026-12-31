@@ -10,16 +10,33 @@ permissions:
 
 jobs:
   import:
-    if: github.event.head_commit.message == 'Add temporary project import workflow'
+    if: github.event.head_commit.message == 'Import project via chunked archive'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Download and extract project archive
+      - name: Download project archive parts
         run: |
-          curl -fsSL --retry 5 --retry-delay 5 -A "FixFlow-import/1.0" -o /tmp/fixflow.zip "https://tmpfiles.org/dl/1798674892.dcb11048c8f59bc3/wweFw0s6q9Yn/fixflow-complete-project.zip"
-          unzip -oq /tmp/fixflow.zip -d .
+          mkdir -p /tmp/ff
+          i=0
+          for url in \
+            https://envs.sh/r7PHWPVa.bin \
+            https://envs.sh/8I0E6i7v.bin \
+            https://envs.sh/qdImy51v.bin \
+            https://envs.sh/IJ7NUCvW.bin \
+            https://envs.sh/wTXDsOyK.bin \
+            https://envs.sh/1qZUv7LX.bin \
+            https://envs.sh/8XL5ppir.bin
+          do
+            i=$((i+1))
+            curl -fsSL --retry 5 --retry-delay 3 -o "/tmp/ff/part_$i" "$url"
+          done
+          cat /tmp/ff/part_* > /tmp/fixflow.zip
+          ls -l /tmp/fixflow.zip
+
+      - name: Extract project archive
+        run: unzip -oq /tmp/fixflow.zip -d .
 
       - name: Commit imported files
         run: |
